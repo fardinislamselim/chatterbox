@@ -28,6 +28,36 @@ router.get(
   GroupController.getGroupById,
 );
 
+router.patch(
+  '/:groupId',
+  validateRequest(GroupValidation.updateGroupValidationSchema),
+  GroupController.updateGroup,
+);
+
+router.delete(
+  '/:groupId',
+  validateRequest(GroupValidation.groupIdParamValidationSchema),
+  GroupController.deleteGroup,
+);
+
+router.patch(
+  '/:groupId/admin',
+  validateRequest(GroupValidation.transferAdminValidationSchema),
+  GroupController.transferAdmin,
+);
+
+router.post(
+  '/:groupId/leave',
+  validateRequest(GroupValidation.groupIdParamValidationSchema),
+  GroupController.leaveGroup,
+);
+
+router.delete(
+  '/:groupId/members/:userId',
+  validateRequest(GroupValidation.removeMemberValidationSchema),
+  GroupController.removeMember,
+);
+
 export const GroupRoutes = router;
 
 export default GroupRoutes;

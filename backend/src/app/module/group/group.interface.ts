@@ -5,8 +5,17 @@ export interface ICreateGroupPayload {
   description?: string;
 }
 
+export interface IUpdateGroupPayload {
+  name: string;
+  description?: string;
+}
+
 export interface IJoinGroupPayload {
   inviteCode: string;
+}
+
+export interface ITransferAdminPayload {
+  userId: string;
 }
 
 export interface IGroupUserSummary {
