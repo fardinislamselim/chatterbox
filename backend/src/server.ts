@@ -2,12 +2,15 @@ import http, { type Server } from 'http';
 import app from './app.js';
 import config from './app/config/index.js';
 import prisma from './app/shared/prisma.js';
+import { initSocket } from './app/utils/socket.js';
 
 const server: Server = http.createServer(app);
+const io = initSocket(server);
 
 const shutdown = async (signal: string): Promise<void> => {
   console.log(`${signal} received. Shutting down gracefully...`);
 
+  io.close();
   server.close(async () => {
     try {
       await prisma.$disconnect();
@@ -21,6 +24,7 @@ const shutdown = async (signal: string): Promise<void> => {
 
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled Rejection:', reason);
+  io.close();
   server.close(async () => {
     await prisma.$disconnect().catch(() => undefined);
     process.exit(1);

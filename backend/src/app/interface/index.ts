@@ -13,12 +13,16 @@ declare global {
   }
 }
 
-export interface SocketAckResponse<T = unknown> {
-  success: boolean;
-  message?: string;
-  data?: T;
-  error?: string;
-}
+export type SocketAckResponse<T = unknown> =
+  | {
+      success: true;
+      data: T;
+      message?: string;
+    }
+  | {
+      success: false;
+      message: string;
+    };
 
 export interface TErrorSource {
   path: string | number;
