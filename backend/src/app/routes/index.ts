@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import AuthRoutes from '../module/auth/auth.route.js';
+import GroupRoutes from '../module/group/group.route.js';
 
 const router = Router();
 
@@ -12,6 +13,10 @@ const moduleRoutes: ModuleRoute[] = [
   {
     path: '/auth',
     route: AuthRoutes,
+  },
+  {
+    path: '/groups',
+    route: GroupRoutes,
   },
 ];
 
