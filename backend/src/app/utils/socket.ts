@@ -6,6 +6,11 @@ import { MESSAGE_TYPE } from '../constants/index.js';
 import jwtHelpers from '../helpers/jwtHelpers.js';
 import type { SocketAckResponse } from '../interface/index.js';
 import prisma from '../shared/prisma.js';
+import {
+  addUserSocket,
+  clearSocketStore,
+  removeUserSocket,
+} from './socket.store.js';
 
 export interface SocketData {
   userId: string;
@@ -29,6 +34,18 @@ export type TypedSocket = Socket<
 type GroupRoomPayload = string | { groupId?: unknown };
 type SendMessagePayload = { groupId?: unknown; content?: unknown };
 type AckCallback<T = unknown> = (response: SocketAckResponse<T>) => void;
+
+export interface TypingUpdatePayload {
+  groupId: string;
+  userId: string;
+  isTyping: boolean;
+}
+
+export interface PresenceUpdatePayload {
+  userId: string;
+  isOnline: boolean;
+  lastSeen: string | null;
+}
 
 const OBJECT_ID_REGEX = /^[a-f\d]{24}$/i;
 const MAX_MESSAGE_LENGTH = 1000;
@@ -76,6 +93,60 @@ const extractGroupId = (payload: GroupRoomPayload): string | null => {
   return parsed.success ? parsed.data : null;
 };
 
+const handleTypingEvent = (
+  socket: TypedSocket,
+  typingRooms: Set<string>,
+  isTyping: boolean,
+  payload: GroupRoomPayload,
+  callback?: AckCallback,
+): void => {
+  const userId = socket.data.userId;
+  if (!userId) {
+    sendAck(callback, {
+      success: false,
+      message: 'Unauthorized',
+    });
+    return;
+  }
+
+  const groupId = extractGroupId(payload);
+  if (!groupId) {
+    sendAck(callback, {
+      success: false,
+      message: 'Invalid group ID format',
+    });
+    return;
+  }
+
+  const room = getGroupRoomName(groupId);
+  if (!socket.rooms.has(room)) {
+    sendAck(callback, {
+      success: false,
+      message: 'You must join the group room first',
+    });
+    return;
+  }
+
+  if (isTyping) {
+    typingRooms.add(groupId);
+  } else {
+    typingRooms.delete(groupId);
+  }
+
+  const typingPayload: TypingUpdatePayload = {
+    groupId,
+    userId,
+    isTyping,
+  };
+
+  socket.to(room).emit('typing:update', typingPayload);
+
+  sendAck(callback, {
+    success: true,
+    data: typingPayload,
+  });
+};
+
 export const emitToGroup = (groupId: string, event: string, payload: unknown): void => {
   if (!io) {
     return;
@@ -115,6 +186,8 @@ export const forceUserLeaveGroupRoom = async (
 };
 
 export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
+  clearSocketStore();
+
   io = new SocketIOServer<
     DefaultEventsMap,
     DefaultEventsMap,
@@ -146,6 +219,21 @@ export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
   });
 
   io.on('connection', (socket: TypedSocket) => {
+    const connectedUserId = socket.data.userId;
+    const typingRooms = new Set<string>();
+
+    if (connectedUserId) {
+      const { isFirstConnection } = addUserSocket(connectedUserId, socket.id);
+      if (isFirstConnection) {
+        const presencePayload: PresenceUpdatePayload = {
+          userId: connectedUserId,
+          isOnline: true,
+          lastSeen: null,
+        };
+        io?.emit('presence:update', presencePayload);
+      }
+    }
+
     socket.on('group:join', async (payload: GroupRoomPayload, callback?: AckCallback) => {
       try {
         const groupId = extractGroupId(payload);
@@ -221,6 +309,15 @@ export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
         }
 
         const room = getGroupRoomName(groupId);
+        if (typingRooms.has(groupId) && connectedUserId && socket.rooms.has(room)) {
+          typingRooms.delete(groupId);
+          socket.to(room).emit('typing:update', {
+            groupId,
+            userId: connectedUserId,
+            isTyping: false,
+          } satisfies TypingUpdatePayload);
+        }
+
         await socket.leave(room);
 
         sendAck(callback, {
@@ -237,6 +334,14 @@ export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
           message: 'Failed to leave group room',
         });
       }
+    });
+
+    socket.on('typing:start', (payload: GroupRoomPayload, callback?: AckCallback) => {
+      handleTypingEvent(socket, typingRooms, true, payload, callback);
+    });
+
+    socket.on('typing:stop', (payload: GroupRoomPayload, callback?: AckCallback) => {
+      handleTypingEvent(socket, typingRooms, false, payload, callback);
     });
 
     socket.on('message:send', async (payload: SendMessagePayload, callback?: AckCallback) => {
@@ -311,6 +416,40 @@ export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
           success: false,
           message: 'Failed to send message',
         });
+      }
+    });
+
+    socket.on('disconnecting', () => {
+      if (!connectedUserId) {
+        return;
+      }
+
+      for (const groupId of typingRooms) {
+        const room = getGroupRoomName(groupId);
+        if (socket.rooms.has(room)) {
+          socket.to(room).emit('typing:update', {
+            groupId,
+            userId: connectedUserId,
+            isTyping: false,
+          } satisfies TypingUpdatePayload);
+        }
+      }
+      typingRooms.clear();
+    });
+
+    socket.on('disconnect', () => {
+      if (!connectedUserId) {
+        return;
+      }
+
+      const { isLastConnection, lastSeen } = removeUserSocket(connectedUserId, socket.id);
+      if (isLastConnection) {
+        const presencePayload: PresenceUpdatePayload = {
+          userId: connectedUserId,
+          isOnline: false,
+          lastSeen,
+        };
+        io?.emit('presence:update', presencePayload);
       }
     });
   });
