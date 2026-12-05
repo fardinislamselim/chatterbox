@@ -124,6 +124,7 @@ function ChatWorkspace() {
       />
 
       <ConversationArea
+        key={selectedGroup?.id ?? 'empty'}
         group={selectedGroup}
         currentUserId={user?.id}
         isLoadingGroup={isLoadingGroup}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -12,9 +12,15 @@ import {
   MessageSquare,
   Users,
 } from 'lucide-react';
+import MessageInput from '@/components/chat/MessageInput';
+import MessageList from '@/components/chat/MessageList';
 import UserAvatar from '@/components/chat/UserAvatar';
+import api, { ApiError } from '@/lib/api';
+import { connectSocket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
-import type { Group } from '@/types';
+import type { Group, Message, PaginatedMessages, SocketAckResponse } from '@/types';
+
+const MESSAGES_PAGE_LIMIT = 20;
 
 interface ConversationAreaProps {
   group: Group | null;
@@ -37,6 +43,167 @@ export default function ConversationArea({
 }: ConversationAreaProps) {
   const [showMembers, setShowMembers] = useState(true);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(() => Boolean(group));
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [socketError, setSocketError] = useState<string | null>(null);
+
+  const groupId = group?.id ?? null;
+
+  // Fetch initial 20 messages for the active group
+  useEffect(() => {
+    if (!groupId) return;
+
+    let active = true;
+
+    const loadInitialMessages = async () => {
+      try {
+        const data = await api.get<PaginatedMessages>(
+          `/groups/${groupId}/messages?limit=${MESSAGES_PAGE_LIMIT}`,
+        );
+        if (active) {
+          setMessages(data.messages);
+          setNextCursor(data.nextCursor);
+          setHasMore(data.hasMore);
+          setMessagesError(null);
+        }
+      } catch (err) {
+        if (active) {
+          setMessagesError(err instanceof ApiError ? err.message : 'Failed to load messages.');
+        }
+      } finally {
+        if (active) {
+          setIsLoadingMessages(false);
+        }
+      }
+    };
+
+    void loadInitialMessages();
+
+    return () => {
+      active = false;
+    };
+  }, [groupId]);
+
+  // Connect Socket.io, join/rejoin room on connect/reconnect, and listen to message:new
+  useEffect(() => {
+    if (!groupId) return;
+
+    const socket = connectSocket();
+
+    const joinRoom = () => {
+      socket.emit(
+        'group:join',
+        { groupId },
+        (ack: SocketAckResponse<{ groupId: string; room: string; role: string }>) => {
+          if (!ack?.success) {
+            setSocketError(ack?.message ?? 'Failed to join real-time group room.');
+          } else {
+            setSocketError(null);
+          }
+        },
+      );
+    };
+
+    const handleNewMessage = (incoming: Message) => {
+      if (incoming.groupId !== groupId) return;
+
+      setMessages((prev) => {
+        if (prev.some((msg) => msg.id === incoming.id)) {
+          return prev;
+        }
+        return [...prev, incoming];
+      });
+    };
+
+    socket.on('connect', joinRoom);
+    socket.on('message:new', handleNewMessage);
+
+    if (socket.connected) {
+      joinRoom();
+    }
+
+    return () => {
+      socket.off('connect', joinRoom);
+      socket.off('message:new', handleNewMessage);
+      if (socket.connected) {
+        socket.emit('group:leave', { groupId });
+      }
+    };
+  }, [groupId]);
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!groupId || !nextCursor || isLoadingOlder) return;
+
+    setIsLoadingOlder(true);
+    setMessagesError(null);
+
+    try {
+      const data = await api.get<PaginatedMessages>(
+        `/groups/${groupId}/messages?limit=${MESSAGES_PAGE_LIMIT}&cursor=${encodeURIComponent(
+          nextCursor,
+        )}`,
+      );
+      setMessages((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const olderUnique = data.messages.filter((m) => !existingIds.has(m.id));
+        return [...olderUnique, ...prev];
+      });
+      setNextCursor(data.nextCursor);
+      setHasMore(data.hasMore);
+    } catch (err) {
+      setMessagesError(
+        err instanceof ApiError ? err.message : 'Failed to load older messages.',
+      );
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  }, [groupId, nextCursor, isLoadingOlder]);
+
+  const handleSendMessage = useCallback(
+    (content: string): Promise<{ success: boolean; message?: string }> => {
+      if (!groupId) {
+        return Promise.resolve({ success: false, message: 'No group selected.' });
+      }
+
+      const socket = connectSocket();
+      if (!socket.connected) {
+        return Promise.resolve({
+          success: false,
+          message: 'Socket is disconnected. Reconnecting...',
+        });
+      }
+
+      return new Promise((resolve) => {
+        socket.emit(
+          'message:send',
+          { groupId, content },
+          (ack: SocketAckResponse<Message>) => {
+            if (!ack) {
+              resolve({ success: false, message: 'No acknowledgement from server.' });
+              return;
+            }
+            if (ack.success) {
+              setMessages((prev) => {
+                if (prev.some((msg) => msg.id === ack.data.id)) {
+                  return prev;
+                }
+                return [...prev, ack.data];
+              });
+              resolve({ success: true });
+            } else {
+              resolve({ success: false, message: ack.message });
+            }
+          },
+        );
+      });
+    },
+    [groupId],
+  );
 
   const handleCopyInviteCode = async () => {
     if (!group?.inviteCode) return;
@@ -207,26 +374,31 @@ export default function ConversationArea({
         </div>
       </header>
 
+      {socketError && (
+        <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 sm:px-6">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span>{socketError}</span>
+        </div>
+      )}
+
       {/* Main Content + Members Drawer */}
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col justify-between p-6">
-          <div className="flex flex-1 items-center justify-center">
-            <div className="max-w-md rounded-2xl border border-slate-800 bg-slate-900/50 p-6 text-center">
-              <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
-                <Hash className="h-5 w-5" />
-              </div>
-              <h3 className="text-base font-semibold text-white">Welcome to #{group.name}</h3>
-              <p className="mt-1.5 text-sm text-slate-400">
-                {group.description
-                  ? group.description
-                  : 'Group details and member list are loaded. Conversation messages will appear here.'}
-              </p>
-            </div>
-          </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <MessageList
+            messages={messages}
+            currentUserId={currentUserId}
+            isLoadingInitial={isLoadingMessages}
+            isLoadingOlder={isLoadingOlder}
+            hasMore={hasMore}
+            error={messagesError}
+            onLoadOlder={() => void handleLoadOlder()}
+          />
+
+          <MessageInput onSendMessage={handleSendMessage} />
         </div>
 
         {showMembers && (
-          <aside className="w-72 shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/40 p-4">
+          <aside className="hidden w-72 shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/40 p-4 md:block">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 Members ({memberCount})
@@ -254,9 +426,7 @@ export default function ConversationArea({
                         <span className="truncate text-sm font-medium text-slate-100">
                           {memberUser?.name ?? 'Unknown User'}
                         </span>
-                        {isSelf && (
-                          <span className="text-[11px] text-slate-400">(you)</span>
-                        )}
+                        {isSelf && <span className="text-[11px] text-slate-400">(you)</span>}
                       </div>
                       {memberUser?.email && (
                         <p className="truncate text-xs text-slate-500">{memberUser.email}</p>
