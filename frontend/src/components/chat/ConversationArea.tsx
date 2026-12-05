@@ -5,16 +5,15 @@ import {
   AlertCircle,
   Check,
   Copy,
-  Crown,
   Hash,
   Loader2,
   Menu,
   MessageSquare,
   Users,
 } from 'lucide-react';
+import GroupInfoDrawer, { type UserPresence } from '@/components/chat/GroupInfoDrawer';
 import MessageInput from '@/components/chat/MessageInput';
 import MessageList from '@/components/chat/MessageList';
-import UserAvatar from '@/components/chat/UserAvatar';
 import api, { ApiError } from '@/lib/api';
 import { connectSocket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
@@ -28,11 +27,6 @@ import type {
 
 const MESSAGES_PAGE_LIMIT = 20;
 
-export type UserPresence = {
-  isOnline: boolean;
-  lastSeen: string | null;
-};
-
 interface ConversationAreaProps {
   group: Group | null;
   currentUserId?: string;
@@ -42,19 +36,9 @@ interface ConversationAreaProps {
   onOpenMobileSidebar: () => void;
   onOpenCreateModal: () => void;
   onOpenJoinModal: () => void;
+  onGroupUpdated: (updatedGroup: Group) => void;
+  onGroupLeftOrDeleted: (groupId: string) => void;
 }
-
-const formatLastSeen = (iso: string): string => {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return 'Offline';
-  const now = new Date();
-  const isToday = date.toDateString() === now.toDateString();
-  const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (isToday) {
-    return `Last seen ${timeStr}`;
-  }
-  return `Last seen ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${timeStr}`;
-};
 
 const formatTypingText = (names: string[]): string => {
   if (names.length === 0) return '';
@@ -74,6 +58,8 @@ export default function ConversationArea({
   onOpenMobileSidebar,
   onOpenCreateModal,
   onOpenJoinModal,
+  onGroupUpdated,
+  onGroupLeftOrDeleted,
 }: ConversationAreaProps) {
   const [showMembers, setShowMembers] = useState(true);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -487,80 +473,16 @@ export default function ConversationArea({
           />
         </div>
 
-        {showMembers && (
-          <aside className="hidden w-72 shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900/40 p-4 md:block">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Members ({memberCount})
-              </h3>
-            </div>
-
-            <ul className="space-y-2">
-              {members.map((member) => {
-                const memberUser = member.user;
-                const memberUserId = member.userId ?? memberUser?.id;
-                const isSelf = Boolean(currentUserId && memberUserId === currentUserId);
-                const isAdmin = member.role === 'ADMIN';
-                const presence = memberUserId ? presenceByUserId[memberUserId] : undefined;
-                const isOnline = presence?.isOnline ?? isSelf;
-
-                return (
-                  <li
-                    key={member.id ?? memberUserId}
-                    className="flex items-center gap-3 rounded-xl px-2.5 py-2 transition hover:bg-slate-800/50"
-                  >
-                    <div className="relative shrink-0">
-                      <UserAvatar
-                        name={memberUser?.name}
-                        avatarUrl={memberUser?.avatarUrl}
-                        size="sm"
-                      />
-                      <span
-                        title={isOnline ? 'Online' : 'Offline'}
-                        className={cn(
-                          'absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900',
-                          isOnline ? 'bg-emerald-500' : 'bg-slate-600',
-                        )}
-                      />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-slate-100">
-                          {memberUser?.name ?? 'Unknown User'}
-                        </span>
-                        {isSelf && <span className="text-[11px] text-slate-400">(you)</span>}
-                      </div>
-
-                      <p
-                        className={cn(
-                          'truncate text-xs',
-                          isOnline ? 'text-emerald-400' : 'text-slate-500',
-                        )}
-                      >
-                        {isOnline
-                          ? 'Online'
-                          : presence?.lastSeen
-                            ? formatLastSeen(presence.lastSeen)
-                            : memberUser?.email ?? 'Offline'}
-                      </p>
-                    </div>
-
-                    {isAdmin && (
-                      <span
-                        title="Group Admin"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300"
-                      >
-                        <Crown className="h-3 w-3" />
-                        Admin
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </aside>
-        )}
+        <GroupInfoDrawer
+          key={group.id}
+          group={group}
+          currentUserId={currentUserId}
+          presenceByUserId={presenceByUserId}
+          isOpen={showMembers}
+          onClose={() => setShowMembers(false)}
+          onGroupUpdated={onGroupUpdated}
+          onGroupLeftOrDeleted={onGroupLeftOrDeleted}
+        />
       </div>
     </section>
   );
