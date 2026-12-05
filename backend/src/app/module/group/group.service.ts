@@ -4,6 +4,8 @@ import { nanoid } from 'nanoid';
 import { GROUP_ROLE } from '../../constants/index.js';
 import AppError from '../../error/AppError.js';
 import prisma from '../../shared/prisma.js';
+import { forceUserLeaveGroupRoom } from '../../utils/socket.js';
+import MessageService from '../message/message.service.js';
 import type {
   ICreateGroupPayload,
   IJoinGroupPayload,
@@ -199,13 +201,24 @@ const joinGroup = async (userId: string, payload: IJoinGroupPayload) => {
     throw new AppError(httpStatus.CONFLICT, 'You are already a member of this group');
   }
 
-  await prisma.groupMember.create({
+  const createdMember = await prisma.groupMember.create({
     data: {
       groupId: group.id,
       userId,
       role: GROUP_ROLE.MEMBER,
     },
+    include: {
+      user: {
+        select: { name: true },
+      },
+    },
   });
+
+  await MessageService.createAndEmitSystemMessage(
+    group.id,
+    `${createdMember.user.name} joined the group`,
+    userId,
+  );
 
   const updatedGroup = await prisma.group.findUnique({
     where: { id: group.id },
@@ -300,9 +313,22 @@ const leaveGroup = async (userId: string, groupId: string) => {
     );
   }
 
-  await prisma.groupMember.delete({
+  const deletedMember = await prisma.groupMember.delete({
     where: { id: membership.id },
+    include: {
+      user: {
+        select: { name: true },
+      },
+    },
   });
+
+  await forceUserLeaveGroupRoom(groupId, userId);
+
+  await MessageService.createAndEmitSystemMessage(
+    groupId,
+    `${deletedMember.user.name} left the group`,
+    userId,
+  );
 
   return { groupId, userId };
 };
@@ -338,9 +364,26 @@ const removeMember = async (
     throw new AppError(httpStatus.FORBIDDEN, 'Cannot remove another group admin');
   }
 
-  await prisma.groupMember.delete({
+  const deletedMember = await prisma.groupMember.delete({
     where: { id: targetMembership.id },
+    include: {
+      user: {
+        select: { name: true },
+      },
+    },
   });
+
+  await forceUserLeaveGroupRoom(groupId, targetUserId, {
+    groupId,
+    userId: targetUserId,
+    removedBy: actorUserId,
+  });
+
+  await MessageService.createAndEmitSystemMessage(
+    groupId,
+    `${deletedMember.user.name} was removed from the group`,
+    actorUserId,
+  );
 
   return { groupId, userId: targetUserId };
 };

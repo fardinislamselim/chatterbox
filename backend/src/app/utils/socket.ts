@@ -2,6 +2,7 @@ import type { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, type DefaultEventsMap, type Socket } from 'socket.io';
 import { z } from 'zod';
 import config from '../config/index.js';
+import { MESSAGE_TYPE } from '../constants/index.js';
 import jwtHelpers from '../helpers/jwtHelpers.js';
 import type { SocketAckResponse } from '../interface/index.js';
 import prisma from '../shared/prisma.js';
@@ -26,10 +27,25 @@ export type TypedSocket = Socket<
 >;
 
 type GroupRoomPayload = string | { groupId?: unknown };
+type SendMessagePayload = { groupId?: unknown; content?: unknown };
 type AckCallback<T = unknown> = (response: SocketAckResponse<T>) => void;
 
 const OBJECT_ID_REGEX = /^[a-f\d]{24}$/i;
+const MAX_MESSAGE_LENGTH = 1000;
+
 const groupIdSchema = z.string().trim().regex(OBJECT_ID_REGEX, 'Invalid group ID format');
+
+const sendMessageSchema = z.object({
+  groupId: groupIdSchema,
+  content: z
+    .string({ error: 'Message content must be a string' })
+    .trim()
+    .min(1, 'Message content cannot be empty')
+    .max(
+      MAX_MESSAGE_LENGTH,
+      `Message content cannot exceed ${MAX_MESSAGE_LENGTH} characters`,
+    ),
+});
 
 let io: TypedSocketServer | null = null;
 
@@ -58,6 +74,44 @@ const extractGroupId = (payload: GroupRoomPayload): string | null => {
   const rawGroupId = typeof payload === 'string' ? payload : payload?.groupId;
   const parsed = groupIdSchema.safeParse(rawGroupId);
   return parsed.success ? parsed.data : null;
+};
+
+export const emitToGroup = (groupId: string, event: string, payload: unknown): void => {
+  if (!io) {
+    return;
+  }
+
+  io.to(getGroupRoomName(groupId)).emit(event, payload);
+};
+
+export const forceUserLeaveGroupRoom = async (
+  groupId: string,
+  userId: string,
+  removedEventData?: unknown,
+): Promise<void> => {
+  if (!io) {
+    return;
+  }
+
+  const room = getGroupRoomName(groupId);
+  const allSockets = await io.fetchSockets();
+  const userSockets = allSockets.filter((sock) => sock.data.userId === userId);
+
+  if (removedEventData !== undefined) {
+    io.to(room).emit('member:removed', removedEventData);
+
+    for (const sock of userSockets) {
+      if (!sock.rooms.has(room)) {
+        sock.emit('member:removed', removedEventData);
+      }
+    }
+  }
+
+  for (const sock of userSockets) {
+    if (sock.rooms.has(room)) {
+      sock.leave(room);
+    }
+  }
 };
 
 export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
@@ -181,6 +235,81 @@ export const initSocket = (httpServer: HttpServer): TypedSocketServer => {
         sendAck(callback, {
           success: false,
           message: 'Failed to leave group room',
+        });
+      }
+    });
+
+    socket.on('message:send', async (payload: SendMessagePayload, callback?: AckCallback) => {
+      try {
+        const userId = socket.data.userId;
+        if (!userId) {
+          sendAck(callback, {
+            success: false,
+            message: 'Unauthorized',
+          });
+          return;
+        }
+
+        const parsed = sendMessageSchema.safeParse(payload);
+        if (!parsed.success) {
+          const message = parsed.error.issues[0]?.message ?? 'Invalid message payload';
+          sendAck(callback, {
+            success: false,
+            message,
+          });
+          return;
+        }
+
+        const { groupId, content } = parsed.data;
+
+        const membership = await prisma.groupMember.findUnique({
+          where: {
+            groupId_userId: {
+              groupId,
+              userId,
+            },
+          },
+          select: { id: true },
+        });
+
+        if (!membership) {
+          sendAck(callback, {
+            success: false,
+            message: 'You are not a member of this group',
+          });
+          return;
+        }
+
+        const message = await prisma.message.create({
+          data: {
+            content,
+            type: MESSAGE_TYPE.TEXT,
+            groupId,
+            senderId: userId,
+          },
+          include: {
+            sender: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                avatarUrl: true,
+              },
+            },
+          },
+        });
+
+        emitToGroup(groupId, 'message:new', message);
+
+        sendAck(callback, {
+          success: true,
+          data: message,
+        });
+      } catch (error) {
+        console.error('Socket message:send error:', error);
+        sendAck(callback, {
+          success: false,
+          message: 'Failed to send message',
         });
       }
     });
