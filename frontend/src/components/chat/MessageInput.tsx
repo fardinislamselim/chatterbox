@@ -1,29 +1,86 @@
 'use client';
 
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AlertCircle, Loader2, Send } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const MAX_MESSAGE_LENGTH = 1000;
+const TYPING_STOP_DELAY_MS = 1500;
 
 interface MessageInputProps {
   disabled?: boolean;
   onSendMessage: (content: string) => Promise<{ success: boolean; message?: string }>;
+  onTypingStart?: () => void;
+  onTypingStop?: () => void;
 }
 
-export default function MessageInput({ disabled = false, onSendMessage }: MessageInputProps) {
+export default function MessageInput({
+  disabled = false,
+  onSendMessage,
+  onTypingStart,
+  onTypingStop,
+}: MessageInputProps) {
   const [content, setContent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+
+  const isTypingRef = useRef(false);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const trimmedLength = content.trim().length;
   const isTooLong = content.length > MAX_MESSAGE_LENGTH;
   const canSend = !disabled && !isSending && trimmedLength > 0 && !isTooLong;
 
+  const stopTyping = useCallback(() => {
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    }
+
+    if (isTypingRef.current) {
+      isTypingRef.current = false;
+      onTypingStop?.();
+    }
+  }, [onTypingStop]);
+
+  useEffect(() => {
+    return () => {
+      stopTyping();
+    };
+  }, [stopTyping]);
+
+  const handleContentChange = (nextValue: string) => {
+    setContent(nextValue);
+    if (error) setError(null);
+
+    if (nextValue.trim().length === 0) {
+      stopTyping();
+      return;
+    }
+
+    if (!isTypingRef.current) {
+      isTypingRef.current = true;
+      onTypingStart?.();
+    }
+
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
+
+    typingTimeoutRef.current = setTimeout(() => {
+      typingTimeoutRef.current = null;
+      if (isTypingRef.current) {
+        isTypingRef.current = false;
+        onTypingStop?.();
+      }
+    }, TYPING_STOP_DELAY_MS);
+  };
+
   const submitMessage = async () => {
     if (!canSend) return;
 
     const payload = content.trim();
+    stopTyping();
     setError(null);
     setIsSending(true);
 
@@ -72,10 +129,7 @@ export default function MessageInput({ disabled = false, onSendMessage }: Messag
             value={content}
             maxLength={MAX_MESSAGE_LENGTH}
             disabled={disabled || isSending}
-            onChange={(e) => {
-              setContent(e.target.value);
-              if (error) setError(null);
-            }}
+            onChange={(e) => handleContentChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Write a message... (Enter to send, Shift+Enter for new line)"
             className="max-h-36 min-h-[44px] w-full resize-y rounded-xl border border-slate-700 bg-slate-950/80 py-2.5 pl-4 pr-16 text-sm text-white placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/25 disabled:opacity-60"

@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import ChatSidebar from '@/components/chat/ChatSidebar';
-import ConversationArea from '@/components/chat/ConversationArea';
+import ConversationArea, { type UserPresence } from '@/components/chat/ConversationArea';
 import { CreateGroupModal, JoinGroupModal } from '@/components/chat/GroupModals';
 import { useAuth } from '@/context/AuthContext';
 import api, { ApiError } from '@/lib/api';
-import type { Group } from '@/types';
+import { connectSocket } from '@/lib/socket';
+import type { Group, PresenceUpdatePayload } from '@/types';
 
 function ChatWorkspace() {
   const { user, logout } = useAuth();
@@ -20,6 +21,8 @@ function ChatWorkspace() {
   const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
   const [isLoadingGroup, setIsLoadingGroup] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
+
+  const [presenceByUserId, setPresenceByUserId] = useState<Record<string, UserPresence>>({});
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
@@ -65,6 +68,26 @@ function ChatWorkspace() {
 
     return () => {
       active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const socket = connectSocket();
+
+    const handlePresenceUpdate = (payload: PresenceUpdatePayload) => {
+      setPresenceByUserId((prev) => ({
+        ...prev,
+        [payload.userId]: {
+          isOnline: payload.isOnline,
+          lastSeen: payload.lastSeen,
+        },
+      }));
+    };
+
+    socket.on('presence:update', handlePresenceUpdate);
+
+    return () => {
+      socket.off('presence:update', handlePresenceUpdate);
     };
   }, []);
 
@@ -127,6 +150,7 @@ function ChatWorkspace() {
         key={selectedGroup?.id ?? 'empty'}
         group={selectedGroup}
         currentUserId={user?.id}
+        presenceByUserId={presenceByUserId}
         isLoadingGroup={isLoadingGroup}
         groupError={groupError}
         onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}

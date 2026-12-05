@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -18,13 +18,25 @@ import UserAvatar from '@/components/chat/UserAvatar';
 import api, { ApiError } from '@/lib/api';
 import { connectSocket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
-import type { Group, Message, PaginatedMessages, SocketAckResponse } from '@/types';
+import type {
+  Group,
+  Message,
+  PaginatedMessages,
+  SocketAckResponse,
+  TypingUpdatePayload,
+} from '@/types';
 
 const MESSAGES_PAGE_LIMIT = 20;
+
+export type UserPresence = {
+  isOnline: boolean;
+  lastSeen: string | null;
+};
 
 interface ConversationAreaProps {
   group: Group | null;
   currentUserId?: string;
+  presenceByUserId: Record<string, UserPresence>;
   isLoadingGroup: boolean;
   groupError: string | null;
   onOpenMobileSidebar: () => void;
@@ -32,9 +44,31 @@ interface ConversationAreaProps {
   onOpenJoinModal: () => void;
 }
 
+const formatLastSeen = (iso: string): string => {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Offline';
+  const now = new Date();
+  const isToday = date.toDateString() === now.toDateString();
+  const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (isToday) {
+    return `Last seen ${timeStr}`;
+  }
+  return `Last seen ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${timeStr}`;
+};
+
+const formatTypingText = (names: string[]): string => {
+  if (names.length === 0) return '';
+  if (names.length === 1) return `${names[0]} is typing...`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} are typing...`;
+  return `${names[0]}, ${names[1]}, and ${names.length - 2} ${
+    names.length - 2 === 1 ? 'other' : 'others'
+  } are typing...`;
+};
+
 export default function ConversationArea({
   group,
   currentUserId,
+  presenceByUserId,
   isLoadingGroup,
   groupError,
   onOpenMobileSidebar,
@@ -51,6 +85,7 @@ export default function ConversationArea({
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
   const [socketError, setSocketError] = useState<string | null>(null);
+  const [typingUserIds, setTypingUserIds] = useState<string[]>([]);
 
   const groupId = group?.id ?? null;
 
@@ -89,7 +124,7 @@ export default function ConversationArea({
     };
   }, [groupId]);
 
-  // Connect Socket.io, join/rejoin room on connect/reconnect, and listen to message:new
+  // Connect Socket.io, join/rejoin room on connect/reconnect, and listen to message:new & typing:update
   useEffect(() => {
     if (!groupId) return;
 
@@ -120,8 +155,22 @@ export default function ConversationArea({
       });
     };
 
+    const handleTypingUpdate = (payload: TypingUpdatePayload) => {
+      if (payload.groupId !== groupId || payload.userId === currentUserId) {
+        return;
+      }
+
+      setTypingUserIds((prev) => {
+        if (payload.isTyping) {
+          return prev.includes(payload.userId) ? prev : [...prev, payload.userId];
+        }
+        return prev.filter((id) => id !== payload.userId);
+      });
+    };
+
     socket.on('connect', joinRoom);
     socket.on('message:new', handleNewMessage);
+    socket.on('typing:update', handleTypingUpdate);
 
     if (socket.connected) {
       joinRoom();
@@ -130,11 +179,12 @@ export default function ConversationArea({
     return () => {
       socket.off('connect', joinRoom);
       socket.off('message:new', handleNewMessage);
+      socket.off('typing:update', handleTypingUpdate);
       if (socket.connected) {
         socket.emit('group:leave', { groupId });
       }
     };
-  }, [groupId]);
+  }, [groupId, currentUserId]);
 
   const handleLoadOlder = useCallback(async () => {
     if (!groupId || !nextCursor || isLoadingOlder) return;
@@ -204,6 +254,30 @@ export default function ConversationArea({
     },
     [groupId],
   );
+
+  const handleTypingStart = useCallback(() => {
+    if (!groupId) return;
+    const socket = connectSocket();
+    if (socket.connected) {
+      socket.emit('typing:start', { groupId });
+    }
+  }, [groupId]);
+
+  const handleTypingStop = useCallback(() => {
+    if (!groupId) return;
+    const socket = connectSocket();
+    if (socket.connected) {
+      socket.emit('typing:stop', { groupId });
+    }
+  }, [groupId]);
+
+  const typingNames = useMemo(() => {
+    const membersList = group?.members ?? [];
+    return typingUserIds.map((uid) => {
+      const match = membersList.find((m) => (m.userId ?? m.user?.id) === uid);
+      return match?.user?.name ?? 'Someone';
+    });
+  }, [group?.members, typingUserIds]);
 
   const handleCopyInviteCode = async () => {
     if (!group?.inviteCode) return;
@@ -394,7 +468,23 @@ export default function ConversationArea({
             onLoadOlder={() => void handleLoadOlder()}
           />
 
-          <MessageInput onSendMessage={handleSendMessage} />
+          {/* Live Typing Indicator Bar */}
+          {typingNames.length > 0 && (
+            <div className="flex items-center gap-2 px-4 py-1.5 text-xs text-slate-400 sm:px-6">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400 [animation-delay:-0.3s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400 [animation-delay:-0.15s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400" />
+              </span>
+              <span>{formatTypingText(typingNames)}</span>
+            </div>
+          )}
+
+          <MessageInput
+            onSendMessage={handleSendMessage}
+            onTypingStart={handleTypingStart}
+            onTypingStop={handleTypingStop}
+          />
         </div>
 
         {showMembers && (
@@ -408,19 +498,32 @@ export default function ConversationArea({
             <ul className="space-y-2">
               {members.map((member) => {
                 const memberUser = member.user;
-                const isSelf = (member.userId ?? memberUser?.id) === currentUserId;
+                const memberUserId = member.userId ?? memberUser?.id;
+                const isSelf = Boolean(currentUserId && memberUserId === currentUserId);
                 const isAdmin = member.role === 'ADMIN';
+                const presence = memberUserId ? presenceByUserId[memberUserId] : undefined;
+                const isOnline = presence?.isOnline ?? isSelf;
 
                 return (
                   <li
-                    key={member.id ?? member.userId ?? memberUser?.id}
+                    key={member.id ?? memberUserId}
                     className="flex items-center gap-3 rounded-xl px-2.5 py-2 transition hover:bg-slate-800/50"
                   >
-                    <UserAvatar
-                      name={memberUser?.name}
-                      avatarUrl={memberUser?.avatarUrl}
-                      size="sm"
-                    />
+                    <div className="relative shrink-0">
+                      <UserAvatar
+                        name={memberUser?.name}
+                        avatarUrl={memberUser?.avatarUrl}
+                        size="sm"
+                      />
+                      <span
+                        title={isOnline ? 'Online' : 'Offline'}
+                        className={cn(
+                          'absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900',
+                          isOnline ? 'bg-emerald-500' : 'bg-slate-600',
+                        )}
+                      />
+                    </div>
+
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-sm font-medium text-slate-100">
@@ -428,10 +531,21 @@ export default function ConversationArea({
                         </span>
                         {isSelf && <span className="text-[11px] text-slate-400">(you)</span>}
                       </div>
-                      {memberUser?.email && (
-                        <p className="truncate text-xs text-slate-500">{memberUser.email}</p>
-                      )}
+
+                      <p
+                        className={cn(
+                          'truncate text-xs',
+                          isOnline ? 'text-emerald-400' : 'text-slate-500',
+                        )}
+                      >
+                        {isOnline
+                          ? 'Online'
+                          : presence?.lastSeen
+                            ? formatLastSeen(presence.lastSeen)
+                            : memberUser?.email ?? 'Offline'}
+                      </p>
                     </div>
+
                     {isAdmin && (
                       <span
                         title="Group Admin"
