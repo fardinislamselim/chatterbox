@@ -19,6 +19,10 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+app.get('/', (_req: Request, res: Response) => {
+  res.redirect('/api-docs');
+});
+
 app.get('/health', (_req: Request, res: Response) => {
   sendResponse(res, {
     statusCode: httpStatus.OK,

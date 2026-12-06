@@ -58,7 +58,14 @@ const bootstrap = async (): Promise<void> => {
   }
 
   server.listen(config.PORT, () => {
+    const baseUrl = (
+      config.RENDER_EXTERNAL_URL || `http://localhost:${config.PORT}`
+    ).replace(/\/+$/, '');
+
     console.log(`Server is listening on port ${config.PORT}`);
+    console.log(`API URL:        ${baseUrl}/api`);
+    console.log(`API Health URL: ${baseUrl}/health`);
+    console.log(`API Docs URL:   ${baseUrl}/api-docs (also available at ${baseUrl}/)`);
     startKeepAliveJob();
   });
 };
