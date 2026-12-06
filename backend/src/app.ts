@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { type Application, type Request, type Response } from 'express';
 import httpStatus from 'http-status';
 import config from './app/config/index.js';
+import { setupSwagger } from './app/docs/swagger.js';
 import globalErrorHandler from './app/middleware/globalErrorHandler.js';
 import notFound from './app/middleware/notFound.js';
 import router from './app/routes/index.js';
@@ -32,6 +33,7 @@ app.get('/health', (_req: Request, res: Response) => {
 });
 
 app.use('/api', router);
+setupSwagger(app);
 
 app.use(notFound);
 app.use(globalErrorHandler);

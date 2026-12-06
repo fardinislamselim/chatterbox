@@ -2,6 +2,7 @@ import http, { type Server } from 'http';
 import app from './app.js';
 import config from './app/config/index.js';
 import prisma from './app/shared/prisma.js';
+import { startKeepAliveJob, stopKeepAliveJob } from './app/utils/keepAlive.js';
 import { initSocket } from './app/utils/socket.js';
 
 const server: Server = http.createServer(app);
@@ -10,6 +11,7 @@ const io = initSocket(server);
 const shutdown = async (signal: string): Promise<void> => {
   console.log(`${signal} received. Shutting down gracefully...`);
 
+  stopKeepAliveJob();
   io.close();
   server.close(async () => {
     try {
@@ -24,6 +26,7 @@ const shutdown = async (signal: string): Promise<void> => {
 
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled Rejection:', reason);
+  stopKeepAliveJob();
   io.close();
   server.close(async () => {
     await prisma.$disconnect().catch(() => undefined);
@@ -56,6 +59,7 @@ const bootstrap = async (): Promise<void> => {
 
   server.listen(config.PORT, () => {
     console.log(`Server is listening on port ${config.PORT}`);
+    startKeepAliveJob();
   });
 };
 

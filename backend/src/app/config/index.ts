@@ -21,6 +21,10 @@ export const config = {
   JWT_SECRET: process.env.JWT_SECRET!,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN!,
   CLIENT_URL: process.env.CLIENT_URL!,
+  RENDER_EXTERNAL_URL: process.env.RENDER_EXTERNAL_URL || '',
+  KEEP_ALIVE_URL: process.env.KEEP_ALIVE_URL || '',
+  KEEP_ALIVE_CRON: process.env.KEEP_ALIVE_CRON || '*/10 * * * *',
+  KEEP_ALIVE_ENABLED: process.env.KEEP_ALIVE_ENABLED,
 } as const;
 
 export default config;
