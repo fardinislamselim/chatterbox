@@ -11,8 +11,6 @@ export const prisma =
     log: config.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
   });
 
-if (config.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma;
-}
+globalForPrisma.prisma = prisma;
 
 export default prisma;

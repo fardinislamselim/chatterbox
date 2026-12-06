@@ -9,6 +9,11 @@ if (nodeEnv === 'production') {
   if (!process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL environment variable is required in production');
   }
+  if (/localhost|127\.0\.0\.1/i.test(process.env.DATABASE_URL)) {
+    console.warn(
+      '[Config] DATABASE_URL points to localhost in production. Use a remote MongoDB Atlas URI (mongodb+srv://...).',
+    );
+  }
   if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET environment variable is required in production');
   }
